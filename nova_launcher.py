@@ -3386,7 +3386,323 @@ def run_gui():
             if not editing:
                 if not mc_v.get():
                     messagebox.showwarning(APP_NAME, "Elegí una versión de Minecraft.", parent=dlg)
-                    return
+                    return#!/usr/bin/env python3
+"""
+parche_nova2.py - NovaLauncher 0.8 -> 0.9 (SIN Supabase, no hay que configurar nada en ninguna web)
+
+  * Cuentas locales con rol DUEÑO: la primera cuenta que se crea es la dueña (una sola).
+    El dueño controla todo; los admins no pueden tocarlo; solo el dueño crea admins.
+  * Si ya tenías cuentas, la primera cuenta admin pasa a ser la dueña.
+  * Anuncios a la izquierda (pantalla de inicio): el dueño los publica y borra.
+  * Interfaz tipo captura: tarjeta "Jugador activo" y barra flotante de botones abajo.
+
+Uso: poné este archivo junto a nova_launcher.py (versión 0.8 ORIGINAL) y ejecutá:  python parche_nova2.py
+Hace copia de seguridad (nova_launcher.py.bak) y NO toca nada si algo no coincide.
+No lo uses si ya aplicaste parche_nova.py (el de Supabase): son incompatibles.
+"""
+import os
+import py_compile
+import shutil
+import sys
+import tempfile
+
+PATCHES = []
+
+
+def patch(name, anchor, replacement):
+    PATCHES.append((name, anchor, replacement, None))
+
+
+def patch_range(name, start, end, replacement):
+    PATCHES.append((name, start, replacement, end))
+
+
+# ---------------------------------------------------------------- versión
+patch("versión", 'APP_VERSION = "0.8"', 'APP_VERSION = "0.9"')
+patch("docstring", "Novedades de la 0.8:",
+      "Novedades de la 0.9:\n  * Cuenta DUEÑO (la primera que se crea), anuncios a la izquierda e interfaz con barra flotante\n\n"
+      "Novedades de la 0.8:")
+
+# ---------------------------------------------------------------- migración: la primera cuenta admin pasa a ser dueña
+patch("migración dueño", "    cfg = load_config()\n", '''    cfg = load_config()
+    cfg.setdefault("news", [])
+    if cfg["accounts"] and not any(a_.get("role") == "owner" for a_ in cfg["accounts"]):
+        _first = next((a_ for a_ in cfg["accounts"] if a_.get("role") == "admin"), cfg["accounts"][0])
+        _first["role"] = "owner"
+        _first["enabled"] = True
+        save_config(cfg)
+''')
+
+# ---------------------------------------------------------------- primera cuenta = dueño
+patch("setup: rol dueño",
+      '            role = "admin" if (mode == "setup" or not accts) else "user"',
+      '            role = "owner" if (mode == "setup" or not accts) else "user"')
+patch("setup: título", 'login_title.set("Creá tu cuenta de administrador")',
+      'login_title.set("Creá tu cuenta de dueño")')
+
+# ---------------------------------------------------------------- reglas del panel de cuentas
+patch("toggle_role",
+      '''        if is_last_admin(cfg["accounts"], a):
+            messagebox.showwarning(APP_NAME, "No podés quitarle el rol al último administrador.")''',
+      '''        if not is_owner() or a.get("role") == "owner":
+            messagebox.showwarning(APP_NAME, "Solo el dueño puede cambiar roles (y el rol del dueño no se toca).")''')
+
+patch("toggle_enabled",
+      '''        if a is state["acct"] or is_last_admin(cfg["accounts"], a):
+            messagebox.showwarning(APP_NAME, "No podés desactivar tu propia cuenta ni al último administrador.")''',
+      '''        if a is state["acct"] or a.get("role") == "owner" or (a.get("role") == "admin" and not is_owner()):
+            messagebox.showwarning(APP_NAME, "No podés desactivar al dueño ni a tu propia cuenta (los admins solo los desactiva el dueño).")''')
+
+patch("delete_account",
+      '''        if a is state["acct"] or is_last_admin(cfg["accounts"], a):
+            messagebox.showwarning(APP_NAME, "No podés eliminar tu propia cuenta ni al último administrador.")''',
+      '''        if a is state["acct"] or a.get("role") == "owner" or (a.get("role") == "admin" and not is_owner()):
+            messagebox.showwarning(APP_NAME, "No podés eliminar al dueño ni a tu propia cuenta (los admins solo los elimina el dueño).")''')
+
+patch("reset_pw",
+      '''        new = simpledialog.askstring(APP_NAME, f"Nueva contraseña para {a['user']}:", show="•", parent=root)''',
+      '''        if a.get("role") in ("owner", "admin") and not is_owner() and a is not state["acct"]:
+            messagebox.showwarning(APP_NAME, "Solo el dueño puede cambiar la contraseña de un administrador.")
+            return
+        new = simpledialog.askstring(APP_NAME, f"Nueva contraseña para {a['user']}:", show="•", parent=root)''')
+
+patch("nueva cuenta: admin solo dueño",
+      '''        role = "admin" if messagebox.askyesno(APP_NAME, "¿Hacerla cuenta de administrador?") else "user"''',
+      '''        role = "admin" if (is_owner() and messagebox.askyesno(APP_NAME, "¿Hacerla cuenta de administrador?")) else "user"''')
+
+patch("lista: insignia dueño",
+      '''            if a.get("role") == "admin":
+                badges.append(("ADMIN", ACCENT))''',
+      '''            if a.get("role") == "owner":
+                badges.append(("DUEÑO", "#b8860b"))
+            elif a.get("role") == "admin":
+                badges.append(("ADMIN", ACCENT))''')
+
+patch("lista: acceso total",
+      '''            if a.get("role") == "admin":
+                ptxt = "Acceso total"''',
+      '''            if a.get("role") in ("admin", "owner"):
+                ptxt = "Acceso total"''')
+
+patch("lista: acciones (inicio)",
+      '''            acts = []
+            if a.get("role") != "admin":
+                acts.append(("Permisos", lambda x=a: perms_dialog(x), CARD2, LINE, FG))
+            acts += [("Clave", lambda x=a: reset_pw(x), CARD2, LINE, FG),''',
+      '''            acts = []
+            if a.get("role") == "user":
+                acts.append(("Permisos", lambda x=a: perms_dialog(x), CARD2, LINE, FG))
+            acts_x = [("Clave", lambda x=a: reset_pw(x), CARD2, LINE, FG),''')
+
+patch("lista: acciones (fin)",
+      '''("Eliminar", lambda x=a: delete_account(x), CARD2, RED, "#ff8a9b")]''',
+      '''("Eliminar", lambda x=a: delete_account(x), CARD2, RED, "#ff8a9b")]
+            if a.get("role") == "owner":
+                acts_x = [b_ for b_ in acts_x if b_[0] == "Clave"] if is_owner() else []
+            elif not is_owner():
+                acts_x = ([b_ for b_ in acts_x if b_[0] in ("Clave", "Activar", "Desactivar", "Eliminar")]
+                          if a.get("role") == "user" else [])
+            acts += acts_x''')
+
+# ---------------------------------------------------------------- inicio: títulos y anuncios a la izquierda
+patch("hub_title más grande",
+      'tk.Label(parent, text=text, font=(FONT, 13, "bold"), fg=FG, bg=HC, anchor="w")',
+      'tk.Label(parent, text=text, font=(FONT, 16, "bold"), fg=FG, bg=HC, anchor="w")')
+patch("título anuncios", 'hub_title(news, "Últimas novedades de Minecraft")', 'hub_title(news, "Anuncios y novedades")')
+patch("título jugador", 'hub_title(mine, "Tus instancias")', 'hub_title(mine, "Jugador activo")')
+
+patch("anuncios: diálogo y botón", "    def create_vanilla(vid):", '''    news_btn = flat_btn(news, "＋ Anuncio", lambda: open_news_dialog(), bg=ACCENT, hover="#7ba3ff",
+                        fg="white", size=9)
+
+    def open_news_dialog():
+        if not is_owner():
+            return
+        dlg = tk.Toplevel(root)
+        dlg.title("Nuevo anuncio")
+        dlg.configure(bg=BG)
+        dlg.transient(root)
+        dlg.geometry(f"{px(520)}x{px(380)}+{root.winfo_x() + px(200)}+{root.winfo_y() + px(140)}")
+        try:
+            dlg.grab_set()
+        except tk.TclError:
+            pass
+        t_v = tk.StringVar()
+        foot = tk.Frame(dlg, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=px(24), pady=px(16))
+        tk.Label(dlg, text="TÍTULO", font=(FONT, 8, "bold"), fg=MUTED, bg=BG).pack(
+            anchor="w", padx=px(24), pady=(px(20), px(4)))
+        tk.Entry(dlg, textvariable=t_v, font=(FONT, 11), bg=CARD2, fg=FG, insertbackground=FG, relief="flat",
+                 highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT).pack(
+            fill="x", padx=px(24), ipady=px(6))
+        tk.Label(dlg, text="TEXTO", font=(FONT, 8, "bold"), fg=MUTED, bg=BG).pack(
+            anchor="w", padx=px(24), pady=(px(14), px(4)))
+        body_t = tk.Text(dlg, height=7, wrap="word", font=(FONT, 10), bg=CARD2, fg=FG, insertbackground=FG,
+                         relief="flat", highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT)
+        body_t.pack(fill="x", padx=px(24))
+
+        def publish():
+            title = t_v.get().strip()
+            if not title:
+                messagebox.showinfo(APP_NAME, "Escribí un título.", parent=dlg)
+                return
+            cfg.setdefault("news", []).insert(0, {
+                "id": uuid.uuid4().hex[:8], "title": title[:80], "body": body_t.get("1.0", "end").strip()[:600],
+                "date": time.strftime("%Y-%m-%d"), "by": (state.get("acct") or {}).get("user", "")})
+            del cfg["news"][30:]
+            audit_event("anuncio publicado", title[:60])
+            save_all()
+            refresh_home()
+            dlg.destroy()
+
+        flat_btn(foot, "Cancelar", dlg.destroy, size=10).pack(side="right", padx=(px(8), 0), ipadx=px(14), ipady=px(7))
+        flat_btn(foot, "Publicar", publish, bg=GREEN, hover=GREEN_H, fg="white", size=10).pack(
+            side="right", ipadx=px(16), ipady=px(7))
+
+    def delete_news(nid):
+        if not is_owner() or not messagebox.askokcancel(APP_NAME, "¿Borrar este anuncio?"):
+            return
+        cfg["news"] = [n_ for n_ in cfg.get("news", []) if n_.get("id") != nid]
+        audit_event("anuncio borrado", str(nid))
+        save_all()
+        refresh_home()
+
+    def create_vanilla(vid):''')
+
+patch("anuncios: mostrar", '''        for w_ in news_body.winfo_children():
+            w_.destroy()
+        m = state["manifest"]''', '''        for w_ in news_body.winfo_children():
+            w_.destroy()
+        news_btn.place_forget()
+        if is_owner():
+            news_btn.place(relx=1.0, x=-px(20), y=px(12), anchor="ne")
+        ann = (cfg.get("news") or [])[:2]
+        for a_ in ann:
+            nrow = tk.Frame(news_body, bg=HC)
+            nrow.pack(fill="x", pady=px(3))
+            tk.Label(nrow, text="ANUNCIO", font=(FONT, 8, "bold"), fg="white", bg=ACCENT, width=10).pack(
+                side="left", ipady=px(3), anchor="n")
+            ncol = tk.Frame(nrow, bg=HC)
+            ncol.pack(side="left", fill="x", expand=True, padx=px(12))
+            tk.Label(ncol, text=a_.get("title") or "", font=(FONT, 11, "bold"), fg=FG, bg=HC,
+                     anchor="w").pack(fill="x")
+            nbody = (a_.get("body") or "").strip().replace("\\n", " ")
+            if nbody:
+                tk.Label(ncol, text=nbody[:140] + ("…" if len(nbody) > 140 else ""), font=(FONT, 9), fg=MUTED,
+                         bg=HC, anchor="w", justify="left", wraplength=px(480)).pack(fill="x")
+            tk.Label(ncol, text=f"{a_.get('date', '')}  ·  {a_.get('by', '')}", font=(FONT, 8), fg=MUTED, bg=HC,
+                     anchor="w").pack(fill="x")
+            if is_owner():
+                flat_btn(nrow, "✕", lambda i=a_.get("id"): delete_news(i), bg=HC, hover=RED, fg="#ff8a9b").pack(
+                    side="right", ipadx=px(8), ipady=px(2))
+        m = state["manifest"]''')
+
+patch("anuncios: versiones", '            for v in m["versions"][:4]:',
+      '            for v in m["versions"][:max(1, 4 - 2 * len(ann))]:')
+
+# ---------------------------------------------------------------- inicio: tarjeta "Jugador activo"
+patch_range("jugador activo",
+            "        for w_ in mine_body.winfo_children():",
+            '                side="right", ipadx=px(12), ipady=px(3))',
+            '''        for w_ in mine_body.winfo_children():
+            w_.destroy()
+        who = state.get("acct") or {}
+        role_txt = {"owner": "Dueño", "admin": "Administrador"}.get(who.get("role"), "Jugador")
+        nm_ = user_var.get().strip() or "Player"
+        pc = tk.Frame(mine_body, bg=CARD, highlightthickness=1, highlightbackground=HL, width=px(330), height=px(70))
+        pc.pack(side="left", anchor="n")
+        pc.pack_propagate(False)
+        tk.Label(pc, text=nm_[:1].upper(), font=(FONT, 20, "bold"), fg="#1a1305", bg="#e0a030", width=3).pack(
+            side="left", fill="y")
+        pcol = tk.Frame(pc, bg=CARD)
+        pcol.pack(side="left", padx=px(12))
+        tk.Label(pcol, text=nm_, font=(FONT, 12, "bold"), fg=FG, bg=CARD, anchor="w").pack(anchor="w", pady=(px(12), 0))
+        tk.Label(pcol, text=role_txt + ("  ·  jugando" if state["busy"] else "  ·  en el menú de inicio"),
+                 font=(FONT, 9), fg=MUTED, bg=CARD, anchor="w").pack(anchor="w")''')
+
+# ---------------------------------------------------------------- barra flotante inferior
+patch_range("barra flotante",
+            "    bottom = tk.Frame(play, bg=DARK)",
+            '    play_btn.pack(side="right")',
+            '''    bottom = tk.Frame(play, bg=DARK)
+    bottom.place(x=0, rely=1.0, relwidth=1.0, anchor="sw", height=px(108))
+    tk.Label(bottom, textvariable=status_var, font=(FONT, 9), fg=MUTED, bg=DARK).pack(pady=(px(8), 0))
+    bar = ttk.Progressbar(bottom, mode="determinate", style="Nova.Horizontal.TProgressbar")
+    bar.pack(fill="x", padx=px(300), pady=(px(4), px(6)))
+    tk.Label(mine, text="INSTANCIA", font=(FONT, 8, "bold"), fg=MUTED, bg=HC).place(x=px(370), y=px(54))
+    inst_box = ttk.Combobox(mine, textvariable=sel_var, state="readonly", font=(FONT, 11))
+    inst_box.place(x=px(370), y=px(74), width=px(210))
+    flat_btn(mine, "Ver instancias →", lambda: show_page("instances"), bg=ACCENT, hover="#7ba3ff",
+             fg="white", size=10).place(relx=1.0, x=-px(20), y=px(10), anchor="ne")
+    pill = tk.Frame(bottom, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+    pill.pack()
+    for txt, fn in (("⌂ Inicio", lambda: show_page("play")), ("✦ Mods", lambda: open_store("mod")),
+                    ("≡ Consola", lambda: show_page("console")), ("⚙ Ajustes", lambda: show_page("settings")),
+                    ("▤ Instancias", lambda: show_page("instances")), ("✧ Asistente", lambda: show_page("ai"))):
+        flat_btn(pill, txt, fn, bg="#2f7de1", hover="#4a92f0", fg="white", size=10).pack(
+            side="left", padx=px(4), pady=px(6), ipadx=px(14), ipady=px(7))
+    play_btn = RoundButton(pill, "▶ JUGAR", lambda: on_play(), GREEN, GREEN_H, CARD,
+                           font=(FONT, 11, "bold"), height=38, radius=8)
+    play_btn.configure(width=px(170))
+    play_btn.pack(side="left", padx=(px(4), px(6)), pady=px(6))''')
+
+
+def apply(src):
+    errors = []
+    for name, anchor, repl, end in PATCHES:
+        n = src.count(anchor)
+        if n != 1:
+            errors.append(f"  - {name}: encontré {n} coincidencias (tiene que ser 1)")
+            continue
+        if end is None:
+            src = src.replace(anchor, repl, 1)
+        else:
+            i = src.index(anchor)
+            j = src.find(end, i)
+            if j < 0:
+                errors.append(f"  - {name}: no encontré el final del bloque")
+                continue
+            src = src[:i] + repl + src[j + len(end):]
+    return src, errors
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "nova_launcher.py")
+    if not os.path.isfile(path):
+        print(f"No encuentro {path}. Poné este script junto a nova_launcher.py.")
+        return 1
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    if "def open_news_dialog(" in src:
+        print("Este launcher ya tiene el parche aplicado. No hice cambios.")
+        return 0
+    src, errors = apply(src)
+    if errors:
+        print("No apliqué nada porque algunas partes no coinciden con tu archivo:")
+        print("\n".join(errors))
+        print("Seguramente tu nova_launcher.py no es la 0.8 original. Pasame este mensaje y lo ajusto.")
+        return 1
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as t:
+        t.write(src)
+        tmp = t.name
+    try:
+        py_compile.compile(tmp, doraise=True)
+    except py_compile.PyCompileError as e:
+        os.remove(tmp)
+        print("El resultado tendría un error de sintaxis, así que no toqué tu archivo:")
+        print(e)
+        return 1
+    os.remove(tmp)
+    shutil.copyfile(path, path + ".bak")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+    print("Listo. Parche aplicado a", path)
+    print("Copia de seguridad en", path + ".bak")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
                 if kind != "vanilla" and not lv_vals["list"]:
                     messagebox.showwarning(
                         APP_NAME, f"{LOADER_NAMES[kind]} no está disponible para Minecraft "
